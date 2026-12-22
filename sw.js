@@ -1,7 +1,7 @@
 // CACHE_VERSION is generated from this worker and all precached assets.
 // Run python scripts/stamp_sw.py before packaging; --check rejects a stale stamp.
-const CACHE_VERSION = '4e0ae565b2b0513115396860abaf6a90cebf80aa67bc04a2ba0bdb2f86730eeb';
-const ASSETS = ["./","./index.html","./style.css","./manifest.webmanifest","./icons/icon-192.png","./icons/icon-512.png","./app/ui.js","./app/session.js","./app/council.js","./app/store.js","./app/canon.js","./app/compose.js","./app/decision.js"];
+const CACHE_VERSION = '21e1b618483c961e7c1c2c4e47e58416e09acc67fe124b8b206971eae7d6c21e';
+const ASSETS = ["./","./index.html","./style.css","./manifest.webmanifest","./icons/icon-192.png","./icons/icon-512.png","./app/ui.js","./app/ui-state.js","./app/session.js","./app/council.js","./app/store.js","./app/canon.js","./app/compose.js","./app/decision.js"];
 const scope = new URL(self.registration.scope);
 const PREFIX = 'konsylium-j:' + encodeURIComponent(scope.href) + ':';
 const CACHE = PREFIX + CACHE_VERSION;
