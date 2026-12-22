@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#142d39"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>AI Konsylium</title><link rel="manifest" href="./manifest.webmanifest"><link rel="stylesheet" href="./style.css"></head><body>
+<header><div class="brand"><div class="mark">AI</div><div><h1>Konsylium</h1><p>Praca ręczna · bez API</p></div></div><button id="new" class="light">+ Nowa sesja</button></header>
+<main><aside><h2>Sesje</h2><div id="history"></div><div class="aside-actions"><label class="file-button" for="import">Importuj kopię JSON</label><input id="import" type="file" accept=".json,application/json" hidden><button id="persist" class="secondary">Poproś o trwałą pamięć</button><small id="storage">Dane zapisane na tym urządzeniu. Eksportuj kopie.</small></div></aside>
+<section id="workspace" aria-live="polite"></section></main>
+<footer><span id="offline">Sprawdzanie gotowości offline…</span><span>0 zł kosztu API aplikacji · abonamenty poza licznikiem</span></footer>
+<div id="notice" role="status" hidden></div>
+<script type="module" src="./app/ui.js"></script></body></html>

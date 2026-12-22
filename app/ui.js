@@ -1,0 +1,61 @@
+import {IndexedStore} from './store.js';
+import {ManualCouncil} from './council.js';
+import {PROJECT,REVIEW,configFor,resolver,makeSource,exportSession,verifyBackup,importSession} from './session.js';
+const $=id=>document.getElementById(id),work=$('workspace'),store=new IndexedStore();
+const labels={analysis:'Analizy',review:'Recenzje',synthesis:'Synteza',acceptance:'Akceptacja',edit:'Edycja',waiting:'Oczekiwanie na odpowiedzi',choose_review:'Gotowe analizy',choose_synthesis:'Gotowe recenzje',choose_acceptance:'Raport do oceny',needs_revision:'Wymaga poprawki',agreed:'Uzgodniono w wybranym zakresie',disagreement:'Nierozstrzygnięte po poprawce',new:'Nowa sesja'};
+let sid=null,council=null,activePreview=null,noticeTimer,busy=false;
+function el(tag,txt='',cls=''){const e=document.createElement(tag);if(txt)e.textContent=txt;if(cls)e.className=cls;return e}
+function notify(text){const n=$('notice');n.textContent=text;n.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>n.hidden=true,7000)}
+function button(text,fn,cls=''){const b=el('button',text,cls);b.type='button';b.addEventListener('click',()=>run(fn,b));return b}
+async function run(fn,b){if(busy)return;busy=true;if(b)b.disabled=true;try{await fn()}catch(e){notify(e.message??String(e))}finally{busy=false;if(b)b.disabled=false}}
+function field(parent,name,type='textarea',value='',opts={}){const l=el('label',name,'field'),id='f-'+crypto.randomUUID();l.htmlFor=id;const input=el(type);input.id=id;if(type==='select'){for(const [v,t] of opts.items){const o=el('option',t);o.value=v;input.append(o)}}else if(type==='input')input.type='text';input.value=value;Object.assign(input,opts.attrs??{});parent.append(l,input);return input}
+function check(parent,text){const l=el('label','','check'),i=el('input');i.type='checkbox';l.append(i,el('span',text));parent.append(l);return i}
+function actions(parent,...buttons){const a=el('div','','actions');a.append(...buttons);parent.append(a);return a}
+function card(parent,text){const c=el('div','','card');if(text)c.append(el('h3',text));parent.append(c);return c}
+function modelLabel(s,pid){const p=s.participants.find(p=>p.participant_id===pid);return p?pid+' · '+p.model_id:pid}
+function copyText(text,area){return async()=>{try{await navigator.clipboard.writeText(text);notify('Skopiowano prompt i instrukcję.')}catch{area.focus();area.select();notify('Zaznaczono tekst. Skopiuj go ręcznie.')}}}
+function download(name,content,type){const url=URL.createObjectURL(new Blob([content],{type})),a=el('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000)}
+async function history(){const box=$('history');box.replaceChildren();let data=await store.snapshot();for(const row of data.sessions.slice().reverse()){const s=JSON.parse(row.state),b=button(s.question,async()=>openSession(s.id),'history'+(s.id===sid?' active':''));b.append(el('small',labels[s.status]??s.status));box.append(b)}if(!data.sessions.length)box.append(el('p','Nie zapisano jeszcze sesji.','hint'))}
+function setup(s){return new ManualCouncil({store,config:configFor(s.participants,s.review_instruction),resolveSources:resolver(s.sources)})}
+async function openSession(id){const row=(await store.snapshot()).sessions.find(x=>x.id===id);if(!row)throw new Error('Nieznana sesja.');sid=id;council=setup(JSON.parse(row.state));activePreview=null;await showSession();await history()}
+function showNew(){
+ sid=null;council=null;activePreview=null;work.replaceChildren(el('h2','Nowe konsylium'),el('p','Przygotuj pytanie, skopiuj prompty do niezależnych czatów, a odpowiedzi wklej tutaj.','hint'));
+ const q=field(work,'Pytanie / zadanie','textarea','',{attrs:{placeholder:'Wpisz problem do rozstrzygnięcia…'}});
+ const split=el('div','','split');work.append(split);const aa=el('div'),bb=el('div');split.append(aa,bb);
+ const mA=field(aa,'Model A','input','ChatGPT',{attrs:{maxLength:128}}),rA=field(aa,'Rola A','textarea','Odpowiedz samodzielnie. Oddziel ustalenia od hipotez. Uzasadnij wnioski.',{attrs:{maxLength:4000}}),mB=field(bb,'Model B','input','Claude',{attrs:{maxLength:128}}),rB=field(bb,'Rola B','textarea','Przeanalizuj problem niezależnie. Sprawdź założenia, wyjątki i ograniczenia.',{attrs:{maxLength:4000}});
+ const variant=field(work,'Protokół','select','6',{items:[['6','6 wypowiedzi · niezależne recenzje'],['5','5 wypowiedzi · skrócony'],['7','7 wypowiedzi · kontrola źródeł przez oba modele']]});
+ const src=field(work,'Materiał źródłowy (opcjonalny, tekst)','textarea','',{attrs:{placeholder:'Wklej niepoufny fragment źródła. Wariant 7 wymaga materiału.'}});
+ work.append(el('p','Używaj danych syntetycznych lub niepoufnych. Wklejki nie potwierdzają autorstwa modeli.','alert'));
+ actions(work,button('Przygotuj podgląd analiz',async()=>{if(!mA.value.trim()||!mB.value.trim()||!rA.value.trim()||!rB.value.trim())throw new Error('Podaj obie nazwy modeli i role.');const participants=[{participant_id:'A',connection_id:'primary',model_id:mA.value,role:rA.value},{participant_id:'B',connection_id:'second',model_id:mB.value,role:rB.value}],sources=src.value.trim()?[await makeSource(src.value)]:[];council=setup({participants,sources,review_instruction:REVIEW});const p=await council.previewStart(PROJECT.id,q.value,['A','B'],{variant:Number(variant.value),source_ids:sources.map(x=>x.id)});showPreview(p,showNew)}));
+}
+function taskPrompt(parent,t){const full=t.role+'\n\n'+t.prompt,area=field(parent,'Instrukcja i prompt','textarea',full,{attrs:{readOnly:true,rows:5}});actions(parent,button('Kopiuj do '+t.model_id,copyText(full,area),'secondary'))}
+function showPreview(p,back){activePreview=p;work.replaceChildren(el('h2','Podgląd · '+(labels[p.stage]??p.stage)),el('p','Runda '+p.round_no+' · koszt API 0 zł. Sprawdź dokładny materiał przed potwierdzeniem.','hint'));
+ if(p.warning)work.append(el('p',p.warning,'alert'));if(p.edited_report!==null)work.append(el('pre',p.edited_report));for(const t of p.tasks){const c=card(work,t.participant_id+' · '+t.model_id);const details=el('details');details.append(el('summary','Zobacz instrukcję i prompt'),el('pre',t.role+'\n\n'+t.prompt));c.append(details)}
+ const ok=check(work,'Sprawdziłem uczestników, instrukcje i materiały. Wyrażam zgodę na tę rundę.');
+ const key=crypto.randomUUID();actions(work,button('Zatwierdź rundę',async()=>{if(!ok.checked)throw new Error('Potwierdź zgodę na rundę.');const res=await council.approve(p.consent_id,p.fingerprint,key,true);sid=res.session_id;activePreview=null;await showSession();await history();notify('Zapisano rundę.')}),button('Anuluj',async()=>{activePreview=null;await back()},'secondary'))}
+function stepper(s){const p=el('div','','steps'),stages=['analysis','review','synthesis','acceptance'],last=s.rounds.at(-1)?.stage;for(const stage of stages){const i=stages.indexOf(stage),j=stages.indexOf(last);p.append(el('div',labels[stage],'step '+(i===j?'current':i<j?'done':'')))}return p}
+async function showSession(){const s=await council.read(sid);work.replaceChildren(el('h2',s.question),el('span',labels[s.status]??s.status,'pill'),stepper(s));
+ work.append(el('p','Wariant '+s.variant+' · ręcznie wprowadzone odpowiedzi, autorstwo niezweryfikowane.','hint'));
+ const top=el('div','','actions');top.append(button('Odśwież',showSession,'secondary'),button('Eksport raportu MD',async()=>download('Konsylium-'+s.id+'.md',await council.markdown(s.id),'text/markdown'),'secondary'),button('Eksport kopii JSON',async()=>{if(confirm('Kopia zawiera pełną treść sesji. Zachowaj ją w bezpiecznym miejscu.'))download('Konsylium-'+s.id+'.json',await exportSession(store,s.id),'application/json')},'secondary'));work.append(top);
+ const v=s.versions.at(-1);if(v){const c=card(work,'Raport · wersja '+v.number);c.append(el('pre',v.report),el('p','SHA-256: '+v.sha256,'hint'));if(v.issues.length)c.append(el('p','Zastrzeżenia: '+v.issues.join(' | '),'alert'));for(const d of v.decisions)c.append(el('p',d.participant_id+': '+d.decyzja+(d.zastrzeżenia.length?' — '+d.zastrzeżenia.join(' | '):'')));if(s.status==='agreed'&&!s.sources.length)c.append(el('p','Sprawdzono tylko spójność, nie źródła.','alert'));if(s.variant===7)c.append(el('p','Ostateczna decyzja o publikacji należy do człowieka.','hint'))}
+ if(s.status==='waiting'){
+  for(const t of s.rounds.at(-1).tasks){const c=card(work,labels[t.stage]+' · '+modelLabel(s,t.participant_id));if(t.complete){c.append(el('span','Zapisano','pill'));const details=el('details');details.append(el('summary','Zobacz odpowiedź'),el('pre',t.response));c.append(details);continue}
+   taskPrompt(c,t);const response=field(c,'Wklej odpowiedź z właściwego czatu','textarea','',{attrs:{rows:7,spellcheck:false,placeholder:['synthesis','acceptance'].includes(t.stage)?'Wklej kompletny obiekt JSON (lub pojedynczy blok JSON).':'Wklej pełną wypowiedź modelu.'}});
+   const assignment=check(c,'To odpowiedź uczestnika '+t.participant_id+' na bieżące zadanie.'),complete=check(c,'Odpowiedź jest kompletna.');
+   actions(c,button('Zapisz odpowiedź',async()=>{await council.paste(s.id,t.id,response.value,{confirm:assignment.checked,complete:complete.checked});await showSession();await history();notify('Odpowiedź zapisana.')}))
+  }
+ }else if(['choose_review','choose_synthesis','choose_acceptance','needs_revision','agreed'].includes(s.status)&&!(s.status==='agreed'&&s.corrections)){
+  const c=card(work,'Następny etap'),opts={};let author=null,correction=null,edited=null;
+  const revise=['needs_revision','agreed'].includes(s.status);
+  if(revise){if(s.corrections===0){correction=field(c,'Rodzaj poprawki','select','model',{items:[['model','Poprawka przez model'],['human','Edycja przez człowieka'],['redaction','Redakcja bez deklaracji autora']]});edited=field(c,'Tekst po edycji (tylko edycja przez człowieka)','textarea',v?.report??'');}}
+  if(s.status==='choose_synthesis'||(s.status==='choose_review'&&s.variant===5)||revise)author=field(c,'Autor syntezy / poprawki','select',s.author??'A',{items:s.participants.map(p=>[p.participant_id,modelLabel(s,p.participant_id)])});
+  const label=s.status==='choose_review'?'Przygotuj recenzje':s.status==='choose_synthesis'?'Przygotuj syntezę':s.status==='choose_acceptance'?'Przygotuj akceptację':'Przygotuj poprawkę';
+  if(!revise||!s.corrections)actions(c,button(label,async()=>{if(author)opts.author=author.value;if(correction){opts.correction=correction.value;if(opts.correction==='human'){opts.author=null;opts.edited_report=edited.value}}showPreview(await council.previewNext(s.id,opts),showSession)}))
+ }
+ const list=el('details');list.append(el('summary','Historia rund i odpowiedzi'));for(const r of s.rounds){list.append(el('h3','Runda '+r.no+' · '+labels[r.stage]));for(const t of r.tasks)list.append(el('small',modelLabel(s,t.participant_id)),el('pre',t.response??'[oczekuje]'))}work.append(list);
+}
+$('new').addEventListener('click',()=>run(async()=>{showNew();await history()}));
+$('persist').addEventListener('click',()=>run(async()=>{if(!navigator.storage?.persist){notify('Przeglądarka nie udostępnia trwałej pamięci.');return}const yes=await navigator.storage.persist();$('storage').textContent=yes?'Przeglądarka przyznała trwałość. Nadal eksportuj kopie.':'Nie przyznano trwałości. Regularnie eksportuj kopie.'}));
+$('import').addEventListener('change',()=>run(async()=>{const f=$('import').files[0];$('import').value='';if(!f)return;if(f.size>20*1024*1024)throw new Error('Kopia za duża.');const verified=await verifyBackup(new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer()));if(!confirm('Sprawdzono zgodność techniczną kopii, nie tożsamość autorów. Zaimportować sesję: '+verified.question.slice(0,200)+'?'))return;await openSession(await importSession(store,verified));notify('Zaimportowano bez nadpisywania.')}))
+async function boot(){try{await history();showNew();if('serviceWorker'in navigator){await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});await navigator.serviceWorker.ready;$('offline').textContent='Zasoby PWA w pamięci podręcznej';}else $('offline').textContent='Brak Service Workera — uruchom przez HTTPS lub localhost.'}catch(e){$('offline').textContent='Gotowość offline niepotwierdzona';notify(e.message)}}
+boot();
