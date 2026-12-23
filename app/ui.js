@@ -2,7 +2,9 @@ import {IndexedStore} from './store.js';
 import {ManualCouncil} from './council.js';
 import {PROJECT,REVIEW,configFor,resolver,makeSource,exportSession,verifyBackup,importSession} from './session.js';
 import {UIState,readResponseFile,MAX_RESPONSE_BYTES} from './ui-state.js';
+import {APP_VERSION,TRANSPORT_NOTICE,isStructured,formatGuide,transportPrompt,validateResponse,repairPrompt,decisionSummary} from './response-format.js';
 const $=id=>document.getElementById(id),work=$('workspace'),store=new IndexedStore();
+document.querySelector('header .brand p').textContent='Praca ręczna · bez API · '+APP_VERSION;
 const scopePath=new URL('./',location.href).pathname;
 const ui=new UIState('ai-konsylium-j-ui-v1:'+scopePath),activeKey='konsylium-active:'+scopePath;
 const labels={analysis:'Analizy',review:'Recenzje',synthesis:'Synteza',acceptance:'Akceptacja',edit:'Edycja',waiting:'Oczekiwanie na odpowiedzi',choose_review:'Gotowe analizy',choose_synthesis:'Gotowe recenzje',choose_acceptance:'Raport do oceny',needs_revision:'Wymaga poprawki',agreed:'Uzgodniono w wybranym zakresie',disagreement:'Nierozstrzygnięte po poprawce',new:'Nowa sesja'};
@@ -78,17 +80,20 @@ async function showNew(id=crypto.randomUUID(),scroll=false){
  await history();if(scroll)jump();
 }
 function taskPrompt(parent,t){
- const full=t.role+'\n\n'+t.prompt,area=field(parent,'Instrukcja i prompt','textarea',full,{attrs:{readOnly:true,rows:5}});
+ const full=transportPrompt(t),area=field(parent,'Instrukcja i prompt','textarea',full,{attrs:{readOnly:true,rows:5}});
  actions(parent,button('Kopiuj do '+t.model_id,copyText(full,area),'secondary'),button('Pobierz prompt TXT',async()=>download('Konsylium-r'+t.round_no+'-'+t.participant_id+'-prompt.txt',full,'text/plain;charset=utf-8'),'secondary'))
 }
-function helpStage(parent,stage){
- if(['synthesis','acceptance'].includes(stage))parent.append(el('p','W syntezie: ograniczenia i warunki stosowalności umieść w raporcie. Przy akceptacji: nie zmieniaj raportu. Pole zastrzeżenia = kwestie nierozwiązane, które blokują bezwarunkową akceptację w zadanym zakresie. Nie pomijaj istotnych zastrzeżeń; nie wymuszaj zgody. Zachowaj wymagany format JSON.','hint'));
+function helpStage(parent,t){
+ if(!isStructured(t))return;
+ parent.append(el('p','Wynik modelu ma być jednym obiektem JSON. Znaczenie zastrzeżeń określa zatwierdzona rola i zadanie.','hint'),el('p',TRANSPORT_NOTICE,'hint transport-notice'));
+ const detail=el('details');detail.append(el('summary','Wymagany format odpowiedzi JSON'),el('pre',formatGuide(t)));parent.append(detail);
 }
 async function showPreview(p,base,back){
  await remember({...base,preview:{stage:p.stage,session:p.session_id,round:p.round_no}});
  work.replaceChildren(el('h2','Podgląd · '+(labels[p.stage]??p.stage)),el('p','Runda '+p.round_no+' · koszt API 0 zł. Sprawdź dokładny materiał przed potwierdzeniem.','hint'));
+ if(p.tasks.some(isStructured))work.append(el('p',TRANSPORT_NOTICE,'hint transport-notice'));
  if(p.warning)work.append(el('p',p.warning,'alert'));if(p.edited_report!==null)work.append(el('pre',p.edited_report));
- for(const t of p.tasks){const c=card(work,t.participant_id+' · '+t.model_id);const details=el('details');details.append(el('summary','Zobacz instrukcję i prompt'),el('pre',t.role+'\n\n'+t.prompt));c.append(details)}
+ for(const t of p.tasks){const c=card(work,t.participant_id+' · '+t.model_id);const details=el('details');details.append(el('summary','Zobacz instrukcję i prompt'),el('pre',transportPrompt(t)));c.append(details)}
  const ok=check(work,'Sprawdziłem uczestników, instrukcje i materiały. Wyrażam zgodę na tę rundę.');
  const key=crypto.randomUUID();
  actions(work,button('Zatwierdź rundę',async()=>{
@@ -107,7 +112,7 @@ function stepper(s){
 async function responseCard(parent,s,t){
  const c=card(parent,labels[t.stage]+' · '+modelLabel(s,t.participant_id));
  if(t.complete){c.append(el('span','Zapisano','pill'));const details=el('details');details.append(el('summary','Zobacz odpowiedź'),el('pre',t.response));c.append(details);return null}
- taskPrompt(c,t);helpStage(c,t.stage);
+ taskPrompt(c,t);helpStage(c,t);
  const key=taskKey(s.id,t.id),d=await ui.get(key)??{text:'',file:null};
  const file=field(c,'Wczytaj odpowiedź z pliku','input','',{attrs:{type:'file',accept:'.txt,.md,.json,text/plain,application/json,text/markdown'}});
  c.append(el('p','Wskaż plik UTF-8 (TXT, MD lub JSON, do 256 KiB). Wybór Dysku Google zależy od systemu. Treść będzie zapisana lokalnie, nie sam link.','hint'));
@@ -115,22 +120,36 @@ async function responseCard(parent,s,t){
  let fileInfo=d.file??null,raw=d.text??'';
  const response=field(c,'Wklej odpowiedź z właściwego czatu','textarea',raw,{attrs:{rows:7,spellcheck:false,placeholder:['synthesis','acceptance'].includes(t.stage)?'Wklej kompletny obiekt JSON (lub pojedynczy blok JSON).':'Wklej pełną wypowiedź modelu.'}});
  const status=el('p',raw?'Odtworzono szkic odpowiedzi.':'Szkic odpowiedzi zapisuje się automatycznie.','hint draft-status');c.append(status);
+ const validation=el('p','','validation');validation.setAttribute('role','status');c.append(validation);
+ const fix=el('details');fix.hidden=true;fix.append(el('summary','Jak poprawić odpowiedź w modelu'));
+ const repair=field(fix,'Polecenie naprawy formatu','textarea','',{attrs:{readOnly:true,rows:4}});
+ actions(fix,button('Kopiuj polecenie naprawy',async()=>copyText(repair.value,repair)(),'secondary'));c.append(fix);
+ const validate=()=>{
+  const result=validateResponse(t,raw,s.sources.map(x=>x.label));
+  validation.className='validation '+(result.ok?'valid':raw?'invalid':'pending');
+  validation.textContent=result.ok?('Format poprawny'+(isStructured(t)?' · JSON zgodny z zadaniem.':' · można zapisać.')+(result.issues?' Zastrzeżenia blokujące: '+result.issues+'.':'')+(result.missingSources.length?' Nie potwierdzono kontroli: '+result.missingSources.join(', ')+'.':'')+' Sprawdź treść i potwierdź przypisanie.'):result.message;
+  response.setAttribute('aria-invalid',String(!!raw&&!result.ok));
+  fix.hidden=result.ok||!raw||!isStructured(t);repair.value=fix.hidden?'':repairPrompt(t,result);
+  return result;
+ };
+ validate();
  const showFile=()=>filename.textContent=fileInfo?'Wczytano: '+fileInfo.name+' ('+fileInfo.size+' B). Sprawdź tekst i potwierdź.':'Nie wybrano pliku — możesz wkleić odpowiedź.';
  showFile();
  const save=bindDraft(status,key,()=>({text:raw,file:fileInfo}));
  const assignment=check(c,'To odpowiedź uczestnika '+t.participant_id+' na bieżące zadanie.'),complete=check(c,'Odpowiedź jest kompletna.');
  const resetChecks=()=>{assignment.checked=false;complete.checked=false};
- response.addEventListener('input',()=>{raw=response.value;fileInfo=null;showFile();resetChecks();save().catch(()=>{})});
- file.addEventListener('change',()=>run(async()=>{
+ response.addEventListener('input',()=>{raw=response.value;fileInfo=null;showFile();resetChecks();validate();save().catch(()=>{})});
+ file.addEventListener('change',()=>{if(busy){file.value='';notify('Trwa inna operacja. Wybierz plik ponownie.');return}return run(async()=>{
   const selected=file.files[0];file.value='';if(!selected)return;
   if(raw&&!confirm('Zastąpić bieżący szkic treścią wybranego pliku?'))return;
   const before=raw,loaded=await readResponseFile(selected);
   if(raw!==before)throw new Error('Szkic zmienił się podczas odczytu. Wybierz plik ponownie.');
-  raw=loaded.text;fileInfo=loaded.file;response.value=raw;showFile();resetChecks();await save();
+  raw=loaded.text;fileInfo=loaded.file;response.value=raw;showFile();resetChecks();validate();await save();
   notify('Wczytano plik. Sprawdź treść przed zatwierdzeniem.')
- }));
+ })});
  actions(c,button('Zapisz odpowiedź',async()=>{
   if(new TextEncoder().encode(raw).length>MAX_RESPONSE_BYTES)throw new Error('Odpowiedź przekracza 256 KiB.');
+  const result=validate();if(!result.ok)throw new Error(result.message);
   await save();await council.paste(s.id,t.id,raw,{confirm:assignment.checked,complete:complete.checked});
   await ui.remove(key);await showSession(true);await history();notify('Odpowiedź zapisana.')
  }));
@@ -164,9 +183,24 @@ async function showSession(scroll=false){
  work.replaceChildren(el('h2',s.question),el('span',labels[s.status]??s.status,'pill'),stepper(s));
  const progress=s.status==='waiting'?'Runda '+r.no+' · '+r.tasks.filter(t=>t.complete).length+'/'+r.tasks.length+' odpowiedzi zapisanych. Wczytaj plik lub wklej odpowiedź uczestnika.':s.status==='disagreement'?'Koniec protokołu: pozostały zastrzeżenia. Możesz wyeksportować raport.':s.status==='agreed'?'Raport uzgodniony w danym zakresie. Możesz go wyeksportować.':'Runda '+r.no+' zakończona. Przygotuj następny etap.';
  work.append(el('p',progress,'progress'),el('p','Wariant '+s.variant+' · ręcznie wprowadzone odpowiedzi, autorstwo niezweryfikowane.','hint'));
- const top=el('div','','actions');top.append(button('Odśwież',()=>showSession(true),'secondary'),button('Eksport raportu MD',async()=>download('Konsylium-'+s.id+'.md',await council.markdown(s.id),'text/markdown'),'secondary'),button('Eksport kopii JSON',async()=>{if(confirm('Kopia zawiera pełną treść sesji. Zachowaj ją w bezpiecznym miejscu.'))download('Konsylium-'+s.id+'.json',await exportSession(store,s.id),'application/json')},'secondary'));work.append(top);
+ const top=el('div','','actions');top.append(button('Odśwież',()=>showSession(true),'secondary'),button('Eksport raportu MD',async()=>download('Konsylium-'+s.id+'.md',await council.markdown(s.id),'text/markdown'),'secondary'),button('Eksport kopii JSON',async()=>{if(confirm('Kopia zawiera pełną treść sesji. Zachowaj ją w bezpiecznym miejscu.'))download('Konsylium-'+s.id+'.json',await exportSession(store,s.id),'application/json')},'secondary'));work.append(top,el('p','Eksport JSON i MD nie zapisuje dodatku technicznego ani jego historycznej wersji. B1 zachowuje kanoniczne zadanie i odpowiedzi.','hint transport-notice'));
  const v=s.versions.at(-1);let target=null;
- if(v){const c=card(work,'Raport · wersja '+v.number);const detail=el('details');detail.open=s.status==='agreed'||s.status==='disagreement';detail.append(el('summary','Zobacz raport i decyzje'),el('pre',v.report),el('p','SHA-256: '+v.sha256,'hint'));if(v.issues.length)detail.append(el('p','Zastrzeżenia: '+v.issues.join(' | '),'alert'));for(const d of v.decisions)detail.append(el('p',d.participant_id+': '+d.decyzja+(d.zastrzeżenia.length?' — '+d.zastrzeżenia.join(' | '):'')));c.append(detail);if(s.status==='agreed'&&!s.sources.length)c.append(el('p','Sprawdzono tylko spójność, nie źródła.','alert'));if(s.variant===7)c.append(el('p','Ostateczna decyzja o publikacji należy do człowieka.','hint'))}
+ if(v){
+  const c=card(work,'Raport · wersja '+v.number);
+  c.append(el('p',v.scope==='coherence'?'Zakres: spójność raportu (bez kontroli źródeł przez protokół).':'Zakres: spójność i kontrola przekazanych źródeł.','hint'));
+  const decisions=decisionSummary(v,s.participants);
+  for(const d of decisions){
+   const line=el('div','','decision-row');
+   line.append(el('strong',d.id+' · '+d.model),el('span',d.label+(d.implicit?' (deklaracja autora)':''),d.decision===null?'hint':d.issues.length||d.decision==='odrzucam'?'decision-warn':'decision-ok'));
+   if(d.issues.length&&!d.implicit){const items=el('details');items.append(el('summary','Zastrzeżenia blokujące ('+d.issues.length+')'));const list=el('ul');for(const issue of d.issues)list.append(el('li',issue));items.append(list);line.append(items)}
+   c.append(line);
+  }
+  if(v.issues.length){const items=el('details');items.open=true;items.append(el('summary','Zastrzeżenia syntezy ('+v.issues.length+')'));const list=el('ul');for(const issue of v.issues)list.append(el('li',issue));items.append(list);c.append(items)}
+  if(s.status==='disagreement'||s.status==='needs_revision')c.append(el('p','Brak pełnego uzgodnienia: protokół wymaga akceptacji bez zastrzeżeń w wybranym zakresie. Każde zapisane zastrzeżenie blokuje status pełnego uzgodnienia. Treść oceny wynika z zatwierdzonej roli i decyzji uczestników.','alert'));
+  const detail=el('details');detail.open=s.status==='agreed'||s.status==='disagreement';detail.append(el('summary','Zobacz raport i decyzje'),el('pre',v.report),el('p','SHA-256: '+v.sha256,'hint'));c.append(detail);
+  if(s.status==='agreed'&&!s.sources.length)c.append(el('p','Sprawdzono tylko spójność, nie źródła.','alert'));
+  if(s.variant===7)c.append(el('p','Ostateczna decyzja o publikacji należy do człowieka.','hint'));
+ }
  if(s.status==='waiting'){for(const t of r.tasks){const c=await responseCard(work,s,t);if(c&&!target)target=c}}
  else if(['choose_review','choose_synthesis','choose_acceptance','needs_revision','agreed'].includes(s.status)&&!(s.status==='agreed'&&s.corrections))target=await nextCard(s,v);
  const list=el('details');list.append(el('summary','Historia rund i odpowiedzi'));for(const rr of s.rounds){list.append(el('h3','Runda '+rr.no+' · '+labels[rr.stage]));for(const t of rr.tasks)list.append(el('small',modelLabel(s,t.participant_id)),el('pre',t.response??'[oczekuje]'))}work.append(list);

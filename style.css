@@ -3,3 +3,8 @@
 @media(max-width:720px){header{padding:12px}main{display:flex;flex-direction:column;padding:10px;gap:12px}aside,#workspace{width:100%;padding:14px}aside{order:2}.split{grid-template-columns:1fr;gap:0}footer{padding:10px;flex-direction:column}h1{font-size:20px}.actions>button{flex:1}.steps{flex-wrap:wrap}.step{min-width:58px}}
 
 .progress{background:#e5f3ef;border-left:4px solid var(--accent);border-radius:8px;padding:12px;font-weight:650}.draft-status{min-height:1.55em}.card,#workspace{scroll-margin-top:12px}
+
+/* dev4: local validation stays visible beside the pasted text. */
+.validation{padding:10px 12px;border-radius:8px;font-size:14px;overflow-wrap:anywhere;line-height:1.45}
+.validation.pending{color:var(--muted);background:#f3f6f5}.validation.valid{color:#165e52;background:#e4f2ee}.validation.invalid{color:#842e24;background:#fff0ed;border:1px solid #e8b6ae}
+textarea[aria-invalid="true"]{border-color:#b65245}.decision-row{padding:10px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}.decision-ok{color:#165e52;font-weight:650}.decision-warn{color:#80501a;font-weight:650}.check{min-height:44px;align-items:center}.card li{margin:6px 0;overflow-wrap:anywhere}[hidden]{display:none!important}
