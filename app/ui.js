@@ -1,10 +1,12 @@
 import {IndexedStore} from './store.js';
 import {ManualCouncil} from './council.js';
-import {PROJECT,REVIEW,configFor,resolver,makeSource,exportSession,verifyBackup,importSession} from './session.js';
+import {PROJECT,REVIEW,configFor,resolver,makeSource,exportSession} from './session.js';
+import {canCorrect,correctionTemplate,readCorrection,diffReport,prepareCorrection,provenance,exportB2,exportFolder,verifyPortable,importPortable,MAX_BACKUP_BYTES} from './b2.js';
 import {UIState,readResponseFile,MAX_RESPONSE_BYTES} from './ui-state.js';
-import {APP_VERSION,TRANSPORT_NOTICE,isStructured,formatGuide,transportPrompt,validateResponse,repairPrompt,decisionSummary} from './response-format.js';
+import {TRANSPORT_NOTICE,isStructured,formatGuide,transportPrompt,validateResponse,repairPrompt,decisionSummary} from './response-format.js';
 const $=id=>document.getElementById(id),work=$('workspace'),store=new IndexedStore();
-document.querySelector('header .brand p').textContent='Praca ręczna · bez API · '+APP_VERSION;
+// Release label is independent of the unchanged dev5 transport guide.
+document.querySelector('header .brand p').textContent='Praca ręczna · bez API · dev5.1';
 const scopePath=new URL('./',location.href).pathname;
 const ui=new UIState('ai-konsylium-j-ui-v1:'+scopePath),activeKey='konsylium-active:'+scopePath;
 const labels={analysis:'Analizy',review:'Recenzje',synthesis:'Synteza',acceptance:'Akceptacja',edit:'Edycja',waiting:'Oczekiwanie na odpowiedzi',choose_review:'Gotowe analizy',choose_synthesis:'Gotowe recenzje',choose_acceptance:'Raport do oceny',needs_revision:'Wymaga poprawki',agreed:'Uzgodniono w wybranym zakresie',disagreement:'Nierozstrzygnięte po poprawce',new:'Nowa sesja'};
@@ -155,6 +157,34 @@ async function responseCard(parent,s,t){
  }));
  return c
 }
+async function correctionCard(s,v){
+ const c=card(work,'Korekta raportu z pliku MD');
+ c.append(el('p','Pobierz plik, edytuj wyłącznie raport pod nagłówkiem i zapisz go na Dysku. Nagłówek wiąże go z tą sesją i wersją. Wczytanie nie zmienia sesji. Zmiany tylko końców wierszy lub końcowych białych znaków nie zużywają jedynej tury poprawki.','hint'));
+ actions(c,button('Pobierz plik poprawki MD',async()=>download('Konsylium-'+s.id+'-v'+v.number+'-poprawka.md',correctionTemplate(s),'text/markdown;charset=utf-8'),'secondary'));
+ const f=field(c,'Wczytaj poprawkę MD','input','',{attrs:{type:'file',accept:'.md,text/markdown'}});
+ const panel=el('div');c.append(panel);
+ f.addEventListener('change',()=>{
+  if(busy){f.value='';notify('Trwa inna operacja. Wybierz plik ponownie.');return}
+  run(async()=>{
+   const selected=f.files[0];f.value='';if(!selected)return;
+   panel.replaceChildren();
+   const candidate=await readCorrection(selected,s),d=diffReport(v.report,candidate.report);
+   panel.append(el('h3','Podgląd korekty · wersja '+v.number+' → '+(v.number+1)),el('p',candidate.filename+' · SHA-256: '+candidate.file_sha256,'hint'),el('p','Niezmienione wiersze na początku: '+d.prefix+', na końcu: '+d.suffix+'. Poniżej cały blok od pierwszej do ostatniej różnicy. Edytor mógł dodatkowo zmienić końce wierszy; plik z rzeczywistą zmianą treści będzie zapisany bez normalizacji.','hint'));
+   panel.append(el('h4','Usunięty lub zastąpiony fragment'),el('pre',d.removed||'[brak]'),el('h4','Nowy fragment'),el('pre',d.added||'[brak]'));
+   for(const [label,body] of [['Pełny dotychczasowy raport',v.report],['Pełny nowy raport',candidate.report]]){const details=el('details');details.append(el('summary',label),el('pre',body));panel.append(details)}
+   panel.append(el('p','Treść pliku jest danymi. Nie uruchamia zadań. Poprzednie akceptacje pozostaną przy starej wersji; obie nowe decyzje będą wymagane. Po odświeżeniu wybierz plik ponownie.','alert'));
+   const author=field(panel,'Deklarowany autor poprawki (niezweryfikowany)','input','',{attrs:{maxLength:512}});
+   const ok=check(panel,'Sprawdziłem różnice i pełny raport. Wyrażam zgodę na zapis nowej wersji jako korekty człowieka.');
+   actions(panel,button('Zatwierdź import poprawki',async()=>{
+    if(!ok.checked)throw new Error('Potwierdź korektę raportu.');
+    const prepared=await prepareCorrection(store,candidate,author.value);
+    await prepared.approve(true);
+    await openSession(s.id,true);notify('Zapisano nową wersję. Przygotuj ponowną akceptację obu modeli.')
+   }),button('Anuluj podgląd',async()=>panel.replaceChildren(),'secondary'));
+   jump(panel)
+  })
+ });return c
+}
 async function nextCard(s,v){
  const c=card(work,'Następny etap'),key=nextKey(s),d=await ui.get(key)??{};
  let author=null,correction=null,edited=null;const revise=['needs_revision','agreed'].includes(s.status);
@@ -179,11 +209,17 @@ async function prepareNext(s,d){
  const p=await council.previewNext(s.id,optsFrom(s,d));await showPreview(p,{mode:'session',id:s.id,next:nextKey(s)},()=>openSession(s.id,true))
 }
 async function showSession(scroll=false){
- const s=await council.read(sid),r=s.rounds.at(-1);
+ const data=await store.snapshot(),s=await council.readFrom(data,sid),r=s.rounds.at(-1);
  work.replaceChildren(el('h2',s.question),el('span',labels[s.status]??s.status,'pill'),stepper(s));
  const progress=s.status==='waiting'?'Runda '+r.no+' · '+r.tasks.filter(t=>t.complete).length+'/'+r.tasks.length+' odpowiedzi zapisanych. Wczytaj plik lub wklej odpowiedź uczestnika.':s.status==='disagreement'?'Koniec protokołu: pozostały zastrzeżenia. Możesz wyeksportować raport.':s.status==='agreed'?'Raport uzgodniony w danym zakresie. Możesz go wyeksportować.':'Runda '+r.no+' zakończona. Przygotuj następny etap.';
  work.append(el('p',progress,'progress'),el('p','Wariant '+s.variant+' · ręcznie wprowadzone odpowiedzi, autorstwo niezweryfikowane.','hint'));
  const top=el('div','','actions');top.append(button('Odśwież',()=>showSession(true),'secondary'),button('Eksport raportu MD',async()=>download('Konsylium-'+s.id+'.md',await council.markdown(s.id),'text/markdown'),'secondary'),button('Eksport kopii JSON',async()=>{if(confirm('Kopia zawiera pełną treść sesji. Zachowaj ją w bezpiecznym miejscu.'))download('Konsylium-'+s.id+'.json',await exportSession(store,s.id),'application/json')},'secondary'));work.append(top,el('p','Eksport JSON i MD nie zapisuje dodatku technicznego ani jego historycznej wersji. B1 zachowuje kanoniczne zadanie i odpowiedzi.','hint transport-notice'));
+ actions(work,button('Eksport kopii B2 JSON',async()=>{
+  if(confirm('Kopia B2 zawiera całą sesję i metrykę korekty. Zapisać ją lokalnie?'))download('Konsylium-'+s.id+'-B2.json',await exportB2(store,s.id),'application/json')
+ },'secondary'),button('Eksport pakietu sesji ZIP',async()=>{
+  if(confirm('Pakiet zawiera pełną treść sesji i materiały. Zapisać go lokalnie?'))download('Konsylium-'+s.id+'-B2.zip',await exportFolder(store,s.id),'application/zip')
+ },'secondary'));
+ work.append(el('p','Przenieś kopię B2 JSON na drugi komputer lub telefon. Rozpakuj ZIP, aby uzyskać folder sesji z raportem, promptami i odpowiedziami; jego B2.json jest tą samą kopią. Zwykła kopia JSON pozostaje zgodna z B1, bez metryki.','hint'));
  const v=s.versions.at(-1);let target=null;
  if(v){
   const c=card(work,'Raport · wersja '+v.number);
@@ -198,17 +234,26 @@ async function showSession(scroll=false){
   if(v.issues.length){const items=el('details');items.open=true;items.append(el('summary','Zastrzeżenia syntezy ('+v.issues.length+')'));const list=el('ul');for(const issue of v.issues)list.append(el('li',issue));items.append(list);c.append(items)}
   if(s.status==='disagreement'||s.status==='needs_revision')c.append(el('p','Brak pełnego uzgodnienia: protokół wymaga akceptacji bez zastrzeżeń w wybranym zakresie. Każde zapisane zastrzeżenie blokuje status pełnego uzgodnienia. Treść oceny wynika z zatwierdzonej roli i decyzji uczestników.','alert'));
   const detail=el('details');detail.open=s.status==='agreed'||s.status==='disagreement';detail.append(el('summary','Zobacz raport i decyzje'),el('pre',v.report),el('p','SHA-256: '+v.sha256,'hint'));c.append(detail);
+  for(const m of await provenance(data,s)){
+   c.append(el('h4','Metryka poprawki z pliku'),el('p','Autor deklarowany (niezweryfikowany): '+m.declared_author),el('p','Plik: '+m.filename+' · '+m.created,'hint'),el('p','SHA-256 pliku: '+m.file_sha256+' · wersja '+m.base_version+' → '+m.new_version,'hint'))
+  }
   if(s.status==='agreed'&&!s.sources.length)c.append(el('p','Sprawdzono tylko spójność, nie źródła.','alert'));
   if(s.variant===7)c.append(el('p','Ostateczna decyzja o publikacji należy do człowieka.','hint'));
  }
+ if(canCorrect(s))target=await correctionCard(s,v);
  if(s.status==='waiting'){for(const t of r.tasks){const c=await responseCard(work,s,t);if(c&&!target)target=c}}
- else if(['choose_review','choose_synthesis','choose_acceptance','needs_revision','agreed'].includes(s.status)&&!(s.status==='agreed'&&s.corrections))target=await nextCard(s,v);
+ else if(['choose_review','choose_synthesis','choose_acceptance','needs_revision','agreed'].includes(s.status)&&!(s.status==='agreed'&&s.corrections)){const next=await nextCard(s,v);target??=next}
  const list=el('details');list.append(el('summary','Historia rund i odpowiedzi'));for(const rr of s.rounds){list.append(el('h3','Runda '+rr.no+' · '+labels[rr.stage]));for(const t of rr.tasks)list.append(el('small',modelLabel(s,t.participant_id)),el('pre',t.response??'[oczekuje]'))}work.append(list);
  if(scroll)jump(target??work)
 }
 $('new').addEventListener('click',()=>run(()=>showNew(undefined,true)));
 $('persist').addEventListener('click',()=>run(async()=>{if(!navigator.storage?.persist){notify('Przeglądarka nie udostępnia trwałej pamięci.');return}const yes=await navigator.storage.persist();$('storage').textContent=yes?'Przeglądarka przyznała trwałość. Nadal eksportuj kopie.':'Nie przyznano trwałości. Regularnie eksportuj kopie.'}));
-$('import').addEventListener('change',()=>run(async()=>{const f=$('import').files[0];$('import').value='';if(!f)return;if(f.size>20*1024*1024)throw new Error('Kopia za duża.');const verified=await verifyBackup(new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer()));if(!confirm('Sprawdzono zgodność techniczną kopii, nie tożsamość autorów. Zaimportować sesję: '+verified.question.slice(0,200)+'?'))return;await openSession(await importSession(store,verified),true);notify('Zaimportowano bez nadpisywania.')}));
+$('import').addEventListener('change',()=>run(async()=>{
+ const f=$('import').files[0];$('import').value='';if(!f)return;if(f.size>MAX_BACKUP_BYTES)throw new Error('Kopia za duża.');
+ const portable=await verifyPortable(new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer()));
+ if(!confirm('Sprawdzono zgodność techniczną kopii, nie tożsamość autorów. Zaimportować sesję: '+portable.verified.question.slice(0,200)+'?'))return;
+ await openSession(await importPortable(store,portable),true);notify('Zaimportowano bez nadpisywania.')
+}));
 async function resume(){
  const a=await recalled(),data=await store.snapshot();
  if(a?.mode==='new'){

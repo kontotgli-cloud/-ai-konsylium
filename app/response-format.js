@@ -5,7 +5,7 @@ import {parseStrict} from './canon.js';
 import {pyIsBlank} from './compose.js';
 import {MAX_RESPONSE_BYTES} from './ui-state.js';
 
-export const APP_VERSION='dev4.1';
+export const APP_VERSION='dev5';
 export const TRANSPORT_NOTICE='Do skopiowanego lub pobranego promptu etapu syntezy i akceptacji aplikacja dołącza instrukcję formatu '+APP_VERSION+'. To uzupełnienie techniczne nie jest objęte skrótem promptu ani fingerprintem zgody B1. Eksport session-v1 / MD nie zapisuje tego dodatku. Treść i kryteria oceny określa zatwierdzona rola i zadanie.';
 export const isStructured=t=>['synthesis','acceptance'].includes(t.stage);
 const binding=['participant_id','session_id','scope','version','sha256'];
